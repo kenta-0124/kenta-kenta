@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <!-- 通信を禁止する。写真はこの端末の中だけで読む -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
+    <link rel="icon" href="data:," />
+    <title>写真の撮影情報を調べる</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0 auto; max-width: 640px; padding: 12px 14px 40px; background: #f7f8f6; color: #17202a; font: 19px/1.6 "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif; overflow-wrap: anywhere; }
+      h1 { font-size: 25px; line-height: 1.35; margin: 8px 0; }
+      label.b, button { font: inherit; font-weight: 700; display: block; width: 100%; min-height: 64px; border-radius: 12px; border: 2px solid #0a4f94; background: #0a4f94; color: #fff; padding: 14px 12px; margin: 10px 0; text-align: center; }
+      label.b:focus-within { outline: 4px solid #a86b00; }
+      label.b input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+      button { background: #fff; color: #17202a; border-color: #8a949c; }
+      .r { white-space: pre-wrap; background: #fff; border: 3px solid #8a949c; border-radius: 12px; padding: 10px; margin: 10px 0; }
+      .ok { border-color: #1b6e3c; } .ng { border-color: #b3260f; }
+    </style>
+  </head>
+  <body>
+    <h1>写真の撮影情報を調べる</h1>
+    <p>写真は、この端末の中だけで読みます。送りません。残しません。</p>
+    <p>お客様の家や人が写っていない写真を使ってください。</p>
+    <label class="b">1　この場で撮る<input type="file" accept="image/*" capture="environment" data-n="1 この場で撮る" /></label>
+    <label class="b">2　アルバムから選ぶ<input type="file" accept="image/*" data-n="2 アルバムから選ぶ" /></label>
+    <label class="b">3　アルバムから選ぶ（別の方法）<input type="file" accept="image/jpeg" data-n="3 アルバムから選ぶ（別の方法）" /></label>
+    <div id="out"></div>
+    <script>
+      const out = document.getElementById('out')
+
+      /** 写真の中の撮影情報（EXIF）を探して読む。JPEGでもHEICでも、目印から探す */
+      function readExif(buf) {
+        const b = new Uint8Array(buf), v = new DataView(buf)
+        for (let i = 0; i + 14 < b.length; i++) {
+          // "Exif\0\0" のあとに、並びの種類（II または MM）が続く
+          if (b[i] !== 0x45 || b[i + 1] !== 0x78 || b[i + 2] !== 0x69 || b[i + 3] !== 0x66 || b[i + 4] !== 0 || b[i + 5] !== 0) continue
+          const t = i + 6, le = b[t] === 0x49 && b[t + 1] === 0x49
+          if (!le && !(b[t] === 0x4d && b[t + 1] === 0x4d)) continue
+          try {
+            if (v.getUint16(t + 2, le) !== 42) continue
+            const tags = {}
+            const dir = (off, want) => {
+              const p = t + off, n = v.getUint16(p, le)
+              if (n > 300) return
+              for (let k = 0; k < n; k++) {
+                const e = p + 2 + k * 12, tag = v.getUint16(e, le)
+                if (!want.includes(tag)) continue
+                const type = v.getUint16(e + 2, le), count = v.getUint32(e + 4, le)
+                const size = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8 }[type] || 1
+                const at = size * count > 4 ? t + v.getUint32(e + 8, le) : e + 8
+                if (type === 2) tags[tag] = String.fromCharCode(...b.subarray(at, at + Math.min(count, 80))).replace(/\0.*$/s, '').trim()
+                else if (type === 3) tags[tag] = v.getUint16(at, le)
+                else if (type === 4) tags[tag] = v.getUint32(at, le)
+                else if (type === 5) tags[tag] = v.getUint32(at, le) / v.getUint32(at + 4, le)
+              }
+            }
+            dir(v.getUint32(t + 4, le), [0x0110, 0x0112, 0x8769, 0x8825])
+            if (tags[0x8769]) dir(tags[0x8769], [0x920a, 0xa405, 0xa404, 0xa434, 0xa002, 0xa003])
+            return tags
+          } catch { /* 次の目印を探す */ }
+        }
+        return null
+      }
+
+      const sizeOf = (file) => new Promise((done) => {
+        const u = URL.createObjectURL(file), im = new Image()
+        im.onload = () => { done([im.naturalWidth, im.naturalHeight]); URL.revokeObjectURL(u) }
+        im.onerror = () => { done(null); URL.revokeObjectURL(u) }
+        im.src = u
+      })
+      const good = (n) => typeof n === 'number' && Number.isFinite(n) && n > 0
+      const kind = (f) => ({ 'image/jpeg': 'ジェイペグ', 'image/heic': 'ヒーイック', 'image/heif': 'ヒーイック', 'image/png': 'ピング' })[f.type] || 'その他'
+      const num = (n, d = 2) => (good(n) ? String(Number(n.toFixed(d))) : 'なし')
+
+      async function check(file, name) {
+        const x = readExif(await file.arrayBuffer()) || {}
+        const wh = await sizeOf(file)
+        const f35 = x[0xa405], ew = x[0xa002], eh = x[0xa003]
+        const lines = [`【${name}】`, `種類 ${kind(file)}／${(file.size / 1e6).toFixed(1)}メガ`, `写真の大きさ ${wh ? wh.join('×') : '開けません'}`, `撮影時の大きさ ${good(ew) && good(eh) ? `${ew}×${eh}` : 'なし'}`, `焦点距離 ${num(x[0x920a])}ミリ`, `35ミリ換算 ${num(f35)}ミリ`, `デジタルズーム ${num(x[0xa404])}`, `機種 ${x[0x0110] || 'なし'}`, `レンズ ${x[0xa434] || 'なし'}`, `位置情報 ${x[0x8825] ? 'あり' : 'なし'}`]
+        let ok = false
+        if (!good(f35)) lines.push('→ 画角が分かりません。')
+        else if (!wh) lines.push('→ 写真を開けませんでした。')
+        else {
+          const long = Math.max(...wh), short = Math.min(...wh), f = (f35 * Math.hypot(long, short)) / 43.2666
+          lines.push(`→ 画角 約${((Math.atan(long / 2 / f) * 360) / Math.PI).toFixed(1)}度×${((Math.atan(short / 2 / f) * 360) / Math.PI).toFixed(1)}度`)
+          ok = !good(ew) || !good(eh) || Math.abs(Math.max(ew, eh) / Math.min(ew, eh) - long / short) < 0.01
+          lines.push(ok ? '→ 画角が分かります。' : '→ 縦横の割合が撮影時とちがいます（切り取りの疑い）。')
+        }
+        const d = document.createElement('div')
+        d.className = `r ${ok ? 'ok' : 'ng'}`
+        d.textContent = lines.join('\n')
+        out.prepend(d)
+      }
+      for (const i of document.querySelectorAll('input')) i.addEventListener('change', async () => {
+        const f = i.files[0]
+        if (f) try { await check(f, i.dataset.n) } catch { const d = document.createElement('div'); d.className = 'r ng'; d.textContent = `【${i.dataset.n}】\n写真を読めませんでした。\n別の写真で試してください。`; out.prepend(d) }
+        i.value = ''
+      })
+    </script>
+  </body>
+</html>
